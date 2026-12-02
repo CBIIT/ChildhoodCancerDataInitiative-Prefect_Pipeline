@@ -8,7 +8,8 @@ from shutil import copy
 import pandas as pd
 import json
 from pathlib import Path
-from src.utils import get_date, get_time, get_logger, ccdi_manifest_to_dict
+import re
+from src.utils import get_date, get_time, get_logger, ccdi_manifest_to_dict, check_ccdi_version
 
 ExcelReader = TypeVar("ExcelReader")
 DataFrame = TypeVar("DataFrame")
@@ -62,6 +63,10 @@ def extract_ssm(manifest_path: str, logger) -> DataFrame:
     participant/subject value
     """
     manifest_f = pd.ExcelFile(manifest_path)
+    # get the manifest version
+    manifest_version = check_ccdi_version(manifest_f)
+    print(f"manifest version: {manifest_version}")
+
     workbook_dict = ccdi_manifest_to_dict(manifest_f)
     sample_sheet_df = workbook_dict["sample"]
     logger.info(f"Number of samples in sample sheet: {sample_sheet_df.shape[0]}")
@@ -70,6 +75,10 @@ def extract_ssm(manifest_path: str, logger) -> DataFrame:
     ].rename(
         columns={"participant.participant_id": "SUBJECT_ID", "sample_id": "SAMPLE_ID"}
     )
+
+    # for non participant derived samples, which means pdx or cell_line samples, the path between participant and sample are different for version 1.0.0 and 2.2.0
+    # Version 1.0.0 follows participant <- sample1<- pdx/cell_line <- sample2
+    # Version 2.2.0 follows participant <- pdx/cell_line <- sample
     if participant_samples["SUBJECT_ID"].isna().any():
         df_to_report = sample_sheet_df[participant_samples["SUBJECT_ID"].isna()][
             ["cell_line.cell_line_id", "pdx.pdx_id", "sample_id"]
@@ -92,100 +101,135 @@ def extract_ssm(manifest_path: str, logger) -> DataFrame:
         ][["cell_line.cell_line_id", "sample_id"]]
 
         append_df = pd.DataFrame(columns=["SUBJECT_ID", "SAMPLE_ID"])
-        if pdx_sample_mapping_df.shape[0] > 0:
-            pdx_sheet_df = workbook_dict["pdx"]
-            sample_pdx_mapping_df = pdx_sheet_df[
-                ~pdx_sheet_df["sample.sample_id"].isna()
-            ][["sample.sample_id", "pdx_id"]]
-            for _, row in pdx_sample_mapping_df.iterrows():
-                pdx_id = row["pdx.pdx_id"]
-                sample_id = row["sample_id"]
-                # it should only have one match or no match because pdx can point to study node
-                if pdx_id in sample_pdx_mapping_df["pdx_id"].tolist():
-                    upper_sample_id = sample_pdx_mapping_df[
-                        sample_pdx_mapping_df["pdx_id"] == pdx_id
-                    ]["sample.sample_id"].values[0]
-                    # should only have one match
-                    # in some situation, the sample_id might point back to the pdx again, which is an error
-                    try:
-                        upper_participant_id = participant_sample_mapping_df[
-                            participant_sample_mapping_df["sample_id"]
-                            == upper_sample_id
-                        ]["participant.participant_id"].values[0]
-                        record_to_append = pd.DataFrame.from_records(
-                            [
-                                {
-                                    "SUBJECT_ID": upper_participant_id,
-                                    "SAMPLE_ID": sample_id,
-                                }
+
+        # test the manifest version
+        version_two_above_pattern = re.compile(r"^v(?:[2-9]|[1-9]\d+)\.")
+        # this is when the version below 2.x, so basically v1.0.0
+        if not bool(version_two_above_pattern.match(manifest_version)): 
+            if pdx_sample_mapping_df.shape[0] > 0:
+                pdx_sheet_df = workbook_dict["pdx"]
+                sample_pdx_mapping_df = pdx_sheet_df[
+                    ~pdx_sheet_df["sample.sample_id"].isna()
+                ][["sample.sample_id", "pdx_id"]]
+                for _, row in pdx_sample_mapping_df.iterrows():
+                    pdx_id = row["pdx.pdx_id"]
+                    sample_id = row["sample_id"]
+                    # it should only have one match or no match because pdx can point to study node
+                    if pdx_id in sample_pdx_mapping_df["pdx_id"].tolist():
+                        upper_sample_id = sample_pdx_mapping_df[
+                            sample_pdx_mapping_df["pdx_id"] == pdx_id
+                        ]["sample.sample_id"].values[0]
+                        # should only have one match
+                        # in some situation, the sample_id might point back to the pdx again, which is an error
+                        try:
+                            upper_participant_id = participant_sample_mapping_df[
+                                participant_sample_mapping_df["sample_id"]
+                                == upper_sample_id
+                            ]["participant.participant_id"].values[0]
+                            record_to_append = pd.DataFrame.from_records(
+                                [
+                                    {
+                                        "SUBJECT_ID": upper_participant_id,
+                                        "SAMPLE_ID": sample_id,
+                                    }
+                                ]
+                            )
+                            append_df = pd.concat(
+                                [append_df, record_to_append], ignore_index=True
+                            )
+                        except IndexError as e:
+                            raise IndexError(
+                                f"sample {upper_sample_id} doesn't have a participant_id it points to. Please fix!"
+                            )
+
+                    else:
+                        print(f"pdx {pdx_id} doesn't have a parent id from sample node")
+                        print(
+                            pdx_sheet_df[pdx_sheet_df["pdx_id"] == pdx_id][
+                                ["study.study_id", "sample.sample_id", "pdx_id"]
                             ]
                         )
-                        append_df = pd.concat(
-                            [append_df, record_to_append], ignore_index=True
-                        )
-                    except IndexError as e:
-                        raise IndexError(
-                            f"sample {upper_sample_id} doesn't have a participant_id it points to. Please fix!"
-                        )
+            else:
+                pass
 
-                else:
-                    print(f"pdx {pdx_id} doesn't have a parent id from sample node")
-                    print(
-                        pdx_sheet_df[pdx_sheet_df["pdx_id"] == pdx_id][
-                            ["study.study_id", "sample.sample_id", "pdx_id"]
-                        ]
-                    )
+            if cell_line_sample_mapping_df.shape[0] > 0:
+                cell_line_sheet_df = workbook_dict["cell_line"]
+                sample_cell_line_mapping_df = cell_line_sheet_df[
+                    ~cell_line_sheet_df["sample.sample_id"].isna()
+                ][["sample.sample_id", "cell_line_id"]]
+                for _, row in cell_line_sample_mapping_df.iterrows():
+                    cell_line_id = row["cell_line.cell_line_id"]
+                    sample_id = row["sample_id"]
+                    # it should only have one match or no match because some cell_line can poin to study
+                    if cell_line_id in sample_cell_line_mapping_df["cell_line_id"].tolist():
+                        upper_sample_id = sample_cell_line_mapping_df[
+                            sample_cell_line_mapping_df["cell_line_id"] == cell_line_id
+                        ]["sample.sample_id"].values[0]
+                        # should only have one match
+                        # in some situation, the sample_id might point back to the cell_id again, which is an error
+                        try:
+                            upper_participant_id = participant_sample_mapping_df[
+                                participant_sample_mapping_df["sample_id"]
+                                == upper_sample_id
+                            ]["participant.participant_id"].values[0]
+                            record_to_append = pd.DataFrame.from_records(
+                                [
+                                    {
+                                        "SUBJECT_ID": upper_participant_id,
+                                        "SAMPLE_ID": sample_id,
+                                    }
+                                ]
+                            )
+                            append_df = pd.concat(
+                                [append_df, record_to_append], ignore_index=True
+                            )
+                        except IndexError as e:
+                            raise IndexError(
+                                f"sample {upper_sample_id} doesn't have a participant id it points to. Please fix!"
+                            )
+                    else:
+                        print(
+                            f"cell_line {cell_line_id} doesn't have a parent id from sample node"
+                        )
+                        print(
+                            cell_line_sheet_df[
+                                cell_line_sheet_df["cell_line_id"] == cell_line_id
+                            ][["study.study_id", "sample.sample_id", "cell_line_id"]]
+                        )
+            else:
+                pass
+        # when the version is v2.2.0 and above
         else:
-            pass
+            if pdx_sample_mapping_df.shape[0] > 0:
+                pdx_sheet_df = workbook_dict["pdx"]
+                participant_pdx_mapping_df = pdx_sheet_df[["participant.participant_id", "pdx_id"]] # pdx in v2.2.0 can only point to participant
+                merge_participant_pdx_sample_df = pdx_sample_mapping_df.merge(participant_pdx_mapping_df, left_on="pdx.pdx_id", right_on="pdx_id", how="left")
+                record_to_append = merge_participant_pdx_sample_df[["participant.participant_id", "sample_id"]]
+                record_to_append = record_to_append.rename(
+                    columns={"participant.participant_id": "SUBJECT_ID", "sample_id": "SAMPLE_ID"}
+                )
+                append_df = pd.concat(
+                    [append_df, record_to_append], ignore_index=True
+                )
+            else:
+                pass # no pdx drived samples
 
-        if cell_line_sample_mapping_df.shape[0] > 0:
-            cell_line_sheet_df = workbook_dict["cell_line"]
-            sample_cell_line_mapping_df = cell_line_sheet_df[
-                ~cell_line_sheet_df["sample.sample_id"].isna()
-            ][["sample.sample_id", "cell_line_id"]]
-            for _, row in cell_line_sample_mapping_df.iterrows():
-                cell_line_id = row["cell_line.cell_line_id"]
-                sample_id = row["sample_id"]
-                # it should only have one match or no match because some cell_line can poin to study
-                if cell_line_id in sample_cell_line_mapping_df["cell_line_id"].tolist():
-                    upper_sample_id = sample_cell_line_mapping_df[
-                        sample_cell_line_mapping_df["cell_line_id"] == cell_line_id
-                    ]["sample.sample_id"].values[0]
-                    # should only have one match
-                    # in some situation, the sample_id might point back to the cell_id again, which is an error
-                    try:
-                        upper_participant_id = participant_sample_mapping_df[
-                            participant_sample_mapping_df["sample_id"]
-                            == upper_sample_id
-                        ]["participant.participant_id"].values[0]
-                        record_to_append = pd.DataFrame.from_records(
-                            [
-                                {
-                                    "SUBJECT_ID": upper_participant_id,
-                                    "SAMPLE_ID": sample_id,
-                                }
-                            ]
-                        )
-                        append_df = pd.concat(
-                            [append_df, record_to_append], ignore_index=True
-                        )
-                    except IndexError as e:
-                        raise IndexError(
-                            f"sample {upper_sample_id} doesn't have a participant id it points to. Please fix!"
-                        )
-                else:
-                    print(
-                        f"cell_line {cell_line_id} doesn't have a parent id from sample node"
-                    )
-                    print(
-                        cell_line_sheet_df[
-                            cell_line_sheet_df["cell_line_id"] == cell_line_id
-                        ][["study.study_id", "sample.sample_id", "cell_line_id"]]
-                    )
-        else:
-            pass
-
+            if cell_line_sample_mapping_df.shape[0] > 0:
+                cell_line_sheet_df = workbook_dict["cell_line"]
+                participant_cell_line_mapping_df = cell_line_sheet_df[["participant.participant_id", "cell_line_id"]] # cell_line in v2.2.0 can only point to participant
+                merge_participant_cell_line_sample_df = cell_line_sample_mapping_df.merge(participant_cell_line_mapping_df, left_on="cell_line.cell_line_id", right_on="cell_line_id", how="left")
+                record_to_append = merge_participant_cell_line_sample_df[["participant.participant_id", "sample_id"]]
+                record_to_append = record_to_append.rename(
+                    columns={"participant.participant_id": "SUBJECT_ID", "sample_id": "SAMPLE_ID"}
+                )
+                append_df = pd.concat(
+                    [append_df, record_to_append], ignore_index=True
+                )
+            else:
+                pass # no cell_line drived samples
+                
         # concatenate participant_samples and append_df
+        # append can be empty if no pdx or cell_line derived samples
         participant_samples = pd.concat(
             [participant_samples, append_df], ignore_index=True
         )
