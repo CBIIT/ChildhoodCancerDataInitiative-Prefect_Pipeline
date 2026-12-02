@@ -57,7 +57,7 @@ def create_meta_json(study_id: str) -> Dict:
     return return_dict
 
 
-@flow(log_prints=True, cache_policy=NO_CACHE)
+@flow(log_prints=True)
 def extract_ssm(manifest_path: str, logger) -> DataFrame:
     """Extract subject sample df and only keeps samples with
     participant/subject value
