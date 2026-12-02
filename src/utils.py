@@ -339,7 +339,7 @@ def check_ccdi_version(ccdi_manifest: str) -> str:
     ccdi_dict["instruction"] = pd.read_excel(
         ccdi_excel, sheet_name="README and INSTRUCTIONS", header=0
     )
-    manifest_version = ccdi_dict["instruction"].columns[2][1:]
+    manifest_version = ccdi_dict["instruction"].columns[2][1:] # this will drop the first character "v"
     ccdi_excel.close()
     return manifest_version
 

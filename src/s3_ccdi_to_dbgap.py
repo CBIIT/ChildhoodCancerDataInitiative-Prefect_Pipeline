@@ -103,7 +103,7 @@ def extract_ssm(manifest_path: str, logger) -> DataFrame:
         append_df = pd.DataFrame(columns=["SUBJECT_ID", "SAMPLE_ID"])
 
         # test the manifest version
-        version_two_above_pattern = re.compile(r"^v(?:[2-9]|[1-9]\d+)\.")
+        version_two_above_pattern = re.compile(r"(?:[2-9]|[1-9]\d+)\.")
         # this is when the version below 2.x, so basically v1.0.0
         if not bool(version_two_above_pattern.match(manifest_version)): 
             if pdx_sample_mapping_df.shape[0] > 0:
