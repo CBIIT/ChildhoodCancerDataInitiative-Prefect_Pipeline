@@ -462,38 +462,69 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
 
         print("Filling anatomic_site based on Uberon mapping.\n----------", file=outf)
 
-        # create a mapping dictionary
-        anatomic_site_dict = anatomic_site_mapping.set_index("anatomic_site_term")[
-            "uberon_text"
-        ].to_dict()
-        catcherr_logger.info(
-            "Filling in anatomic_site values based on uberon_text column"
-        )
+        # Mapping of bad term -> uberon_text (lowercased, stripped keys)
+        anatomic_site_dict = {
+            str(k).strip().lower(): v
+            for k, v in anatomic_site_mapping.set_index("anatomic_site_term")[
+                "uberon_text"
+            ].items()
+        }
+
+        # Already-valid values: lowercased form -> canonical uberon_text casing
+        valid_uberon_dict = {
+            str(v).strip().lower(): str(v).strip()
+            for v in anatomic_site_mapping["uberon_text"].dropna()
+        }
+
+        def split_terms(value):
+            if pd.isna(value):
+                return []
+            return [t.strip() for t in str(value).split(";") if t.strip() != ""]
+
+        def map_anatomic_site(term):
+            """Return the harmonized value, or None if the term can't be resolved."""
+            key = term.strip().lower()
+
+            # 1. Bad value that needs converting
+            mapped = anatomic_site_dict.get(key)
+            if pd.notna(mapped) and str(mapped).strip() != "":
+                return str(mapped).strip()
+
+            # 2. Already a valid uberon_text, just with different casing
+            return valid_uberon_dict.get(key)  # None if not found
 
         for node in dict_nodes:
             df = meta_dfs[node]
             if "anatomic_site" in df.columns:
-                # use the mapping dictionary to fill in the new anatomic_site values based on the old anatomic_site values compared to the uberon_text column.
-                # If there is no match, then leave the value as is.
-                # We have to go row by row to handle each value as some have multiple values separated by ;
+                has_submitted = "submitted_anatomic_site" in df.columns
                 for index, row in df.iterrows():
-                    anatomic_site_value = row["anatomic_site"]
-                    if pd.notna(anatomic_site_value):
-                        if ";" in anatomic_site_value:
-                            anatomic_site_list = anatomic_site_value.split(";")
-                            new_anatomic_site_list = []
-                            for anatomic_site in anatomic_site_list:
-                                new_anatomic_site = anatomic_site_dict.get(
-                                    anatomic_site, anatomic_site
-                                )
-                                new_anatomic_site_list.append(new_anatomic_site)
-                            new_anatomic_site_value = ";".join(new_anatomic_site_list)
-                            df.at[index, "anatomic_site"] = new_anatomic_site_value
+                    resolved = []
+                    needs_fallback = False
+
+                    # Steps 1 & 2: classify what is currently in anatomic_site
+                    terms = split_terms(row["anatomic_site"])
+                    if not terms:
+                        needs_fallback = True  # blank cell
+                    for term in terms:
+                        result = map_anatomic_site(term)
+                        if result is None:
+                            needs_fallback = True
                         else:
-                            new_anatomic_site = anatomic_site_dict.get(
-                                anatomic_site_value, anatomic_site_value
-                            )
-                            df.at[index, "anatomic_site"] = new_anatomic_site
+                            resolved.append(result)
+
+                    # Step 3: last check, compare submitted_anatomic_site to uberon_text
+                    if needs_fallback and has_submitted:
+                        for term in split_terms(row["submitted_anatomic_site"]):
+                            match = valid_uberon_dict.get(term.lower())
+                            if match:
+                                resolved.append(match)
+
+                    # Step 4: nothing matched anywhere -> Unknown
+                    if not resolved:
+                        resolved = ["Unknown"]
+
+                    # Dedupe while keeping order
+                    df.at[index, "anatomic_site"] = ";".join(dict.fromkeys(resolved))
             meta_dfs[node] = df
 
         ##############
