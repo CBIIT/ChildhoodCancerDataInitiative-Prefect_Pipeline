@@ -17,7 +17,7 @@ from src.utils import (
 )
 
 MIN_WORDS = 10
-MAX_WORDS = 1000
+MAX_WORDS = 5000
 
 LOREM_IPSUM = """
 Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor
