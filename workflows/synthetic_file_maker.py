@@ -7,7 +7,7 @@ folder, then upload that folder to S3 as the final step:
 
 import random
 from pathlib import Path
-
+import time
 from prefect import flow, task, get_run_logger
 from prefect.runtime import flow_run
 
@@ -620,7 +620,6 @@ def get_lorem_words(count: int) -> str:
     """Return `count` words of Lorem Ipsum, cycling if the block runs out."""
     return " ".join(WORDS[i % len(WORDS)] for i in range(count))
 
-@task(retries=3, retry_delay_seconds=5)
 def create_file(key: str) -> str:
     """Generate random-length content and write it to a local file."""
     word_count = random.randint(MIN_WORDS, MAX_WORDS)
@@ -631,7 +630,6 @@ def create_file(key: str) -> str:
     path.write_text(body, encoding="utf-8")
 
     return key
-
 
 @flow(name="generate-lorem-files",
     log_prints=True,
@@ -662,20 +660,32 @@ def generate_files_flow(bucket: str, runner: str, number: int = 20) -> str:
     # At least 6 digits (file_000001); wider if number >= 1000000
     width = max(6, len(str(number)))
 
-    # Step 1: create every file locally
+    # Step 1: create every file locally, logging progress every 5%
     Path(folder).mkdir(parents=True, exist_ok=True)
-    logger.info(f"Generating {number} files in local folder {folder}")
+    logger.info(f"Generating {number:,} files in local folder {folder}")
 
-    futures = [
-        create_file.submit(f"{folder}/file_{i:0{width}d}.txt")
-        for i in range(1, number + 1)
-    ]
-    for future in futures:
-        future.result()  # blocks until done; raises if any file ultimately failed
+    run_start = time.perf_counter()
+    next_milestone = 5
+    for i in range(1, number + 1):
+        create_file(f"{folder}/file_{i:0{width}d}.txt")
 
-    logger.info(f"All {number} files created locally")
+        percent = i * 100 // number
+        if percent >= next_milestone:
+            elapsed = time.perf_counter() - run_start
+            logger.info(
+                f"Progress: {percent}% ({i:,}/{number:,} files created, "
+                f"{elapsed:,.1f}s elapsed)"
+            )
+            # Jump to the next multiple of 5 above the current percent
+            next_milestone = (percent // 5 + 1) * 5
+
+    create_time = time.perf_counter() - run_start
+    logger.info(f"All {number:,} files created locally in {create_time:,.1f}s")
 
     # Step 2 (final): upload the completed folder
+    logger.info(f"Starting upload to s3://{bucket}/{runner}/")
+    upload_start = time.perf_counter()
+
     folder_ul(
         local_folder=folder,
         bucket=bucket,
@@ -683,5 +693,12 @@ def generate_files_flow(bucket: str, runner: str, number: int = 20) -> str:
         sub_folder=""
     )
 
-    logger.info(f"Done. Created {number} files in the s3 location s3://{bucket}/{runner}/{folder}")
+    upload_time = time.perf_counter() - upload_start
+    logger.info(f"Upload finished in {upload_time:,.1f}s")
+
+    total_time = time.perf_counter() - run_start
+    logger.info(
+        f"Done. Created {number:,} files in the s3 location "
+        f"s3://{bucket}/{runner}/{folder} (total {total_time:,.1f}s)"
+    )
     return folder
