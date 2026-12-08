@@ -690,7 +690,8 @@ def generate_files_flow(
         number (int): How many files to generate. Defaults to 20.
         file_size (str): Approximate size of each file: "KB" (default, files are
             left as generated), "MB" (~1 MB each) or "GB" (~1 GB each). For MB
-            and GB the generated content is duplicated to reach that size.
+            and GB the generated content is duplicated to reach that size. For GB size,
+            please generate no more than 10 files at a time.
 
     Returns:
         The name of the generated-files folder.
