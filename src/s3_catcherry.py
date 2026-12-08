@@ -595,7 +595,7 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
                     elif pd.notna(row["pdx.pdx_id"]):
                         df.at[index, "sample_parent_type"] = "pdx"
                     elif pd.notna(row["cell_line.cell_line_id"]):
-                        df.at[index, "sample_parent_type"] = "cell_line"
+                        df.at[index, "sample_parent_type"] = "cell line"
                     else:
                         df.at[index, "sample_parent_type"] = None
                         catcherr_logger.error(f"Row {index} does not have a sample parent.")
