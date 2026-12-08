@@ -2,7 +2,7 @@
 """Prefect flow: generate N text files of random-length Lorem Ipsum in a local
 folder, then upload that folder to S3 as the final step:
 
-    s3://<bucket>/<runner>/generated_files_<timestamp>/file_000001.txt
+    s3://<bucket>/<runner>/generated_files_<file_size>_<timestamp>/file_000001.txt
 """
 
 import random
