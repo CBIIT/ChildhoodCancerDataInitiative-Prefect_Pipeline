@@ -10,6 +10,7 @@ from pathlib import Path
 import time
 from prefect import flow, task, get_run_logger
 from prefect.runtime import flow_run
+import math
 from typing import Literal, Optional
 from src.utils import (
     get_time,
@@ -620,17 +621,31 @@ def get_lorem_words(count: int) -> str:
     """Return `count` words of Lorem Ipsum, cycling if the block runs out."""
     return " ".join(WORDS[i % len(WORDS)] for i in range(count))
 
-# Target size per file. KB is None because the files are already in the
-# kilobyte range, so nothing needs to be done for it.
+# Nominal size per file. KB is None because the files are already in the
+# kilobyte range, so nothing needs to be done for it. Every other option gets
+# a random 1-10% extra on top (see EXTRA_MIN / EXTRA_MAX), so files are always
+# at least the nominal size, never under it. "1TB" files therefore come out
+# between roughly 1.01 TB and 1.10 TB.
 FILE_SIZE_BYTES = {
     "KB": None,
     "MB": 1024 ** 2,
     "GB": 1024 ** 3,
+    "10GB": 10 * 1024 ** 3,
+    "100GB": 100 * 1024 ** 3,
+    "1TB": 1024 ** 4,
 }
 
-# Duplicated content is written in chunks of about this size, so a 1 GB file
+# Random extra, as a fraction of the copies already needed to hit the target
+EXTRA_MIN = 0.01
+EXTRA_MAX = 0.10
+
+# Duplicated content is written in chunks of about this size, so a 1 TB file
 # never has to be held in memory all at once.
-CHUNK_BYTES = 1024 ** 2
+CHUNK_BYTES = 16 * 1024 ** 2
+
+# Files at least this big also log their own progress (every 10%), since a
+# single file can take a long time and the per-file 5% logs would stay silent.
+LARGE_FILE_LOG_BYTES = 10 * 1024 ** 3
 
 
 def format_bytes(n: float) -> str:
@@ -642,12 +657,15 @@ def format_bytes(n: float) -> str:
     return f"{n:,.1f} PB"
 
 
-def create_file(key: str, target_bytes: Optional[int] = None) -> str:
+def create_file(key: str, target_bytes: Optional[int] = None, logger=None) -> str:
     """Generate random-length content and write it to a local file.
 
     If target_bytes is set, the generated body is duplicated (one copy per
-    line) until the file reaches roughly that size. The file ends on a whole
-    copy, so it lands slightly over the target rather than cutting a word.
+    line) until the file reaches that size, plus a random 1-10% more copies so
+    sizes vary from file to file. The file ends on a whole copy rather than
+    cutting a word in half.
+
+    If a logger is passed, very large files log their own progress every 10%.
     """
     word_count = random.randint(MIN_WORDS, MAX_WORDS)
     body = get_lorem_words(word_count)
@@ -660,14 +678,29 @@ def create_file(key: str, target_bytes: Optional[int] = None) -> str:
         return key
 
     unit = (body + "\n").encode("utf-8")
-    copies_needed = -(-target_bytes // len(unit))  # ceiling division
+    # Random 1-10% on top of the target, then round up to whole copies
+    padded_target = target_bytes * (1 + random.uniform(EXTRA_MIN, EXTRA_MAX))
+    copies_needed = math.ceil(padded_target / len(unit))
+    final_size = copies_needed * len(unit)
+
     copies_per_chunk = max(1, CHUNK_BYTES // len(unit))
     chunk = unit * copies_per_chunk
     full_chunks, leftover = divmod(copies_needed, copies_per_chunk)
 
+    log_progress = logger is not None and final_size >= LARGE_FILE_LOG_BYTES
+    next_log = 10
+
     with path.open("wb") as f:
-        for _ in range(full_chunks):
+        for n in range(1, full_chunks + 1):
             f.write(chunk)
+            if log_progress:
+                percent = n * 100 // full_chunks
+                if percent >= next_log:
+                    logger.info(
+                        f"  {path.name}: {percent}% written "
+                        f"({format_bytes(n * len(chunk))} of ~{format_bytes(final_size)})"
+                    )
+                    next_log = (percent // 10 + 1) * 10
         if leftover:
             f.write(unit * leftover)
 
@@ -681,17 +714,18 @@ def generate_files_flow(
     bucket: str,
     runner: str,
     number: int = 20,
-    file_size: Literal["KB", "MB", "GB"] = "KB",
+    file_size: Literal["KB", "MB", "GB", "10GB", "100GB", "1TB"] = "KB",
 ) -> str:
     """
     Args:
         bucket (str): Bucket name of where the output goes to, such as "ccdi-dcc"
         runner (str): Unique runner name, used as the S3 directory
         number (int): How many files to generate. Defaults to 20.
-        file_size (str): Approximate size of each file: "KB" (default, files are
-            left as generated), "MB" (~1 MB each) or "GB" (~1 GB each). For MB
-            and GB the generated content is duplicated to reach that size. For GB size,
-            please generate no more than 10 files at a time.
+        file_size (str): Approximate size of each file. "KB" (default) leaves
+            files as generated. "MB", "GB", "10GB", "100GB" and "1TB" duplicate
+            the generated content until each file is at least that size, plus
+            a random 1-10% more. For "GB" runs, create no more than 10 files at a time.
+            For the 1TB runs, create no more than 1 file at a time.
 
     Returns:
         The name of the generated-files folder.
@@ -707,7 +741,7 @@ def generate_files_flow(
 
     # One timestamp for the whole run, so every file lands in the same folder
     timestamp = get_time()
-    folder = f"generated_files_{file_size}_{timestamp}"
+    folder = f"generated_files_{timestamp}"
     runner = runner.strip("/")
 
     # At least 6 digits (file_000001); wider if number >= 1000000
@@ -717,9 +751,12 @@ def generate_files_flow(
     Path(folder).mkdir(parents=True, exist_ok=True)
     logger.info(f"Generating {number:,} files in local folder {folder}")
     if target_bytes:
+        low = number * target_bytes * (1 + EXTRA_MIN)
+        high = number * target_bytes * (1 + EXTRA_MAX)
         logger.info(
-            f"File size: ~{file_size} each. Estimated total on disk: "
-            f"{format_bytes(number * target_bytes)}"
+            f"File size: {file_size} (+{EXTRA_MIN:.0%} to +{EXTRA_MAX:.0%} random "
+            f"extra per file). Estimated total on disk: "
+            f"{format_bytes(low)} to {format_bytes(high)}"
         )
     else:
         logger.info("File size: KB (files left as generated)")
@@ -727,7 +764,7 @@ def generate_files_flow(
     run_start = time.perf_counter()
     next_milestone = 5
     for i in range(1, number + 1):
-        create_file(f"{folder}/file_{i:0{width}d}.txt", target_bytes)
+        create_file(f"{folder}/file_{i:0{width}d}.txt", target_bytes, logger)
 
         percent = i * 100 // number
         if percent >= next_milestone:
