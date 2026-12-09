@@ -629,9 +629,9 @@ def get_lorem_words(count: int) -> str:
 # at least the nominal size, never under it. "1TB" files therefore come out
 # between roughly 1.01 TB and 1.10 TB.
 FILE_SIZE_BYTES = {
-    "KB": None,
-    "MB": 1024 ** 2,
-    "GB": 1024 ** 3,
+    "1KB": None,
+    "1MB": 1024 ** 2,
+    "1GB": 1024 ** 3,
     "10GB": 10 * 1024 ** 3,
     "100GB": 100 * 1024 ** 3,
     "1TB": 1024 ** 4,
