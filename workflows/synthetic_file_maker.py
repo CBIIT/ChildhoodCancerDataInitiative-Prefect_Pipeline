@@ -741,7 +741,7 @@ def generate_files_flow(
 
     # One timestamp for the whole run, so every file lands in the same folder
     timestamp = get_time()
-    folder = f"generated_files_{timestamp}"
+    folder = f"generated_files_{file_size}_{timestamp}"
     runner = runner.strip("/")
 
     # At least 6 digits (file_000001); wider if number >= 1000000
