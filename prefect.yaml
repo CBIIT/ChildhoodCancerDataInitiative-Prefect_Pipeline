@@ -2114,7 +2114,7 @@ deployments:
       bucket: "ccdi-dcc"
       runner: "path/to/directory"
       number: 20
-      file_size: "KB"
+      file_size: "1KB"
 
     # pull action to overwrite from file pull action
     pull:
@@ -2145,7 +2145,7 @@ deployments:
       bucket: "ccdi-dcc"
       runner: "path/to/directory"
       number: 20
-      file_size: "KB"
+      file_size: "1KB"
 
     # pull action to overwrite from file pull action
     pull:

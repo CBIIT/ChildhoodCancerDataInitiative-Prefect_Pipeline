@@ -816,14 +816,14 @@ def generate_files_flow(
     bucket: str,
     runner: str,
     number: int = 20,
-    file_size: Literal["KB", "MB", "GB", "10GB", "100GB", "1TB"] = "KB",
+    file_size: Literal["1KB", "1MB", "1GB", "10GB", "100GB", "1TB"] = "1KB",
 ) -> str:
     """
     Args:
         bucket (str): Bucket name of where the output goes to, such as "ccdi-dcc"
         runner (str): Unique runner name, used as the S3 directory
         number (int): How many files to generate. Defaults to 20.
-        file_size (str): Approximate size of each file. "KB" (default) leaves
+        file_size (str): Approximate size of each file. "1KB" (default) leaves
             files as generated. "MB", "GB", "10GB", "100GB" and "1TB" duplicate
             the generated content until each file is at least that size, plus
             a random 1-10% more. Files of 100GB and larger are streamed
@@ -859,7 +859,7 @@ def generate_files_flow(
             f"extra per file). Estimated total: {format_bytes(low)} to {format_bytes(high)}"
         )
     else:
-        logger.info("File size: KB (files left as generated)")
+        logger.info("File size: 1KB (files left as generated)")
 
     if stream_to_s3:
         # Large files: generate and send straight to S3, no local disk needed
