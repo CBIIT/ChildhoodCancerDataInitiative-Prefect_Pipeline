@@ -10,11 +10,13 @@ from pathlib import Path
 import time
 from prefect import flow, task, get_run_logger
 from prefect.runtime import flow_run
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import math
 from typing import Literal, Optional
 from src.utils import (
     get_time,
-    folder_ul
+    folder_ul,
+    set_s3_resource
 )
 
 MIN_WORDS = 10
@@ -635,17 +637,26 @@ FILE_SIZE_BYTES = {
     "1TB": 1024 ** 4,
 }
 
-# Random extra, as a fraction of the copies already needed to hit the target
+# Random extra, as a fraction of the target size
 EXTRA_MIN = 0.01
 EXTRA_MAX = 0.10
 
-# Duplicated content is written in chunks of about this size, so a 1 TB file
-# never has to be held in memory all at once.
+# Duplicated content is written in chunks of about this size, so a large local
+# file never has to be held in memory all at once.
 CHUNK_BYTES = 16 * 1024 ** 2
 
 # Files at least this big also log their own progress (every 10%), since a
 # single file can take a long time and the per-file 5% logs would stay silent.
 LARGE_FILE_LOG_BYTES = 10 * 1024 ** 3
+
+# Files at least this big are NOT written to local disk. They are generated
+# and sent straight to S3 as a multipart upload, a part at a time.
+STREAM_TO_S3_BYTES = 100 * 1024 ** 3
+
+# Multipart settings for the streamed route
+MIN_PART_BYTES = 64 * 1024 ** 2   # smallest part size we will use
+MAX_PARTS_TARGET = 9000           # S3's hard limit is 10,000 parts per object
+STREAM_CONCURRENCY = 8            # parts uploading at the same time
 
 
 def format_bytes(n: float) -> str:
@@ -661,9 +672,9 @@ def create_file(key: str, target_bytes: Optional[int] = None, logger=None) -> st
     """Generate random-length content and write it to a local file.
 
     If target_bytes is set, the generated body is duplicated (one copy per
-    line) until the file reaches that size, plus a random 1-10% more copies so
-    sizes vary from file to file. The file ends on a whole copy rather than
-    cutting a word in half.
+    line) until the file reaches that size, plus a random 1-10% more so sizes
+    vary from file to file. The file ends on a whole copy rather than cutting
+    a word in half.
 
     If a logger is passed, very large files log their own progress every 10%.
     """
@@ -678,6 +689,7 @@ def create_file(key: str, target_bytes: Optional[int] = None, logger=None) -> st
         return key
 
     unit = (body + "\n").encode("utf-8")
+
     # Random 1-10% on top of the target, then round up to whole copies
     padded_target = target_bytes * (1 + random.uniform(EXTRA_MIN, EXTRA_MAX))
     copies_needed = math.ceil(padded_target / len(unit))
@@ -706,6 +718,96 @@ def create_file(key: str, target_bytes: Optional[int] = None, logger=None) -> st
 
     return key
 
+
+def stream_file_to_s3(s3_client, bucket: str, key: str, target_bytes: int, logger) -> int:
+    """Generate a large file and upload it straight to S3 as a multipart upload.
+
+    Nothing is written to local disk. The duplicated content is identical for
+    every full part, so one part-sized buffer (64-125 MB) is built once and
+    shared by all upload threads; memory use does not grow with file size.
+
+    Returns the number of bytes uploaded. If anything fails, the multipart
+    upload is aborted so no orphaned parts are left behind in the bucket.
+    """
+    body = get_lorem_words(random.randint(MIN_WORDS, MAX_WORDS))
+    unit = (body + "\n").encode("utf-8")
+
+    # Same sizing rule as the local route: target + random 1-10%, whole copies
+    padded_target = target_bytes * (1 + random.uniform(EXTRA_MIN, EXTRA_MAX))
+    copies_needed = math.ceil(padded_target / len(unit))
+    final_size = copies_needed * len(unit)
+
+    # Pick a part size that keeps the part count safely under S3's 10,000 limit
+    part_target = max(MIN_PART_BYTES, -(-final_size // MAX_PARTS_TARGET))
+    copies_per_part = max(1, part_target // len(unit))
+    full_parts, leftover = divmod(copies_needed, copies_per_part)
+    total_parts = full_parts + (1 if leftover else 0)
+
+    part_body = unit * copies_per_part                       # shared by all full parts
+    last_body = unit * leftover if leftover else part_body   # final, smaller part
+
+    logger.info(
+        f"  {key.rsplit('/', 1)[-1]}: streaming ~{format_bytes(final_size)} to S3 "
+        f"in {total_parts:,} parts of ~{format_bytes(len(part_body))}"
+    )
+
+    upload_id = s3_client.create_multipart_upload(
+        Bucket=bucket, Key=key, ContentType="text/plain", ChecksumAlgorithm="CRC32"
+    )["UploadId"]
+
+    def send_part(part_number: int) -> dict:
+        data = last_body if (leftover and part_number == total_parts) else part_body
+        resp = s3_client.upload_part(
+            Bucket=bucket,
+            Key=key,
+            UploadId=upload_id,
+            PartNumber=part_number,
+            Body=data,
+            ChecksumAlgorithm="CRC32",
+        )
+        return {
+            "ETag": resp["ETag"],
+            "PartNumber": part_number,
+            "ChecksumCRC32": resp["ChecksumCRC32"],
+        }
+
+    parts = []
+    try:
+        with ThreadPoolExecutor(max_workers=STREAM_CONCURRENCY) as pool:
+            pending = set()
+            next_part = 1
+            next_log = 10
+            while next_part <= total_parts or pending:
+                # Keep a bounded number of parts in flight
+                while next_part <= total_parts and len(pending) < STREAM_CONCURRENCY:
+                    pending.add(pool.submit(send_part, next_part))
+                    next_part += 1
+
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    parts.append(future.result())  # raises if a part ultimately failed
+
+                percent = len(parts) * 100 // total_parts
+                if percent >= next_log:
+                    logger.info(
+                        f"  {key.rsplit('/', 1)[-1]}: {percent}% uploaded "
+                        f"({len(parts):,}/{total_parts:,} parts)"
+                    )
+                    next_log = (percent // 10 + 1) * 10
+
+        parts.sort(key=lambda p: p["PartNumber"])
+        s3_client.complete_multipart_upload(
+            Bucket=bucket,
+            Key=key,
+            UploadId=upload_id,
+            MultipartUpload={"Parts": parts},
+        )
+    except BaseException:
+        s3_client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
+        raise
+
+    return final_size
+
 @flow(name="generate-lorem-files",
     log_prints=True,
     flow_run_name="{runner}_" + f"{get_time()}"
@@ -724,8 +826,9 @@ def generate_files_flow(
         file_size (str): Approximate size of each file. "KB" (default) leaves
             files as generated. "MB", "GB", "10GB", "100GB" and "1TB" duplicate
             the generated content until each file is at least that size, plus
-            a random 1-10% more. For "GB" runs, create no more than 10 files at a time.
-            For the 1TB runs, create no more than 1 file at a time.
+            a random 1-10% more. Files of 100GB and larger are streamed
+            straight to S3 instead of being written to local disk first.
+            Please only do 1 file at a time for these large sizes.
 
     Returns:
         The name of the generated-files folder.
@@ -738,6 +841,7 @@ def generate_files_flow(
         logger.info("Defaulting number of files to 20.")
 
     target_bytes = FILE_SIZE_BYTES[file_size]
+    stream_to_s3 = target_bytes is not None and target_bytes >= STREAM_TO_S3_BYTES
 
     # One timestamp for the whole run, so every file lands in the same folder
     timestamp = get_time()
@@ -747,51 +851,69 @@ def generate_files_flow(
     # At least 6 digits (file_000001); wider if number >= 1000000
     width = max(6, len(str(number)))
 
-    # Step 1: create every file locally, logging progress every 5%
-    Path(folder).mkdir(parents=True, exist_ok=True)
-    logger.info(f"Generating {number:,} files in local folder {folder}")
     if target_bytes:
         low = number * target_bytes * (1 + EXTRA_MIN)
         high = number * target_bytes * (1 + EXTRA_MAX)
         logger.info(
             f"File size: {file_size} (+{EXTRA_MIN:.0%} to +{EXTRA_MAX:.0%} random "
-            f"extra per file). Estimated total on disk: "
-            f"{format_bytes(low)} to {format_bytes(high)}"
+            f"extra per file). Estimated total: {format_bytes(low)} to {format_bytes(high)}"
         )
     else:
         logger.info("File size: KB (files left as generated)")
 
+    if stream_to_s3:
+        # Large files: generate and send straight to S3, no local disk needed
+        logger.info(
+            f"Streaming {number:,} files directly to s3://{bucket}/{runner}/{folder}/ "
+            f"(no local files, so no upload step afterwards)"
+        )
+        s3_client = set_s3_resource().meta.client
+    else:
+        # Step 1: create every file locally
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        logger.info(f"Generating {number:,} files in local folder {folder}")
+
     run_start = time.perf_counter()
     next_milestone = 5
     for i in range(1, number + 1):
-        create_file(f"{folder}/file_{i:0{width}d}.txt", target_bytes, logger)
+        file_name = f"file_{i:0{width}d}.txt"
+        if stream_to_s3:
+            stream_file_to_s3(
+                s3_client, bucket, f"{runner}/{folder}/{file_name}", target_bytes, logger
+            )
+        else:
+            create_file(f"{folder}/{file_name}", target_bytes, logger)
 
         percent = i * 100 // number
         if percent >= next_milestone:
             elapsed = time.perf_counter() - run_start
             logger.info(
-                f"Progress: {percent}% ({i:,}/{number:,} files created, "
-                f"{elapsed:,.1f}s elapsed)"
+                f"Progress: {percent}% ({i:,}/{number:,} files "
+                f"{'uploaded' if stream_to_s3 else 'created'}, {elapsed:,.1f}s elapsed)"
             )
             # Jump to the next multiple of 5 above the current percent
             next_milestone = (percent // 5 + 1) * 5
 
     create_time = time.perf_counter() - run_start
-    logger.info(f"All {number:,} files created locally in {create_time:,.1f}s")
 
-    # Step 2 (final): upload the completed folder
-    logger.info(f"Starting upload to s3://{bucket}/{runner}/")
-    upload_start = time.perf_counter()
+    if stream_to_s3:
+        logger.info(f"All {number:,} files streamed to S3 in {create_time:,.1f}s")
+    else:
+        logger.info(f"All {number:,} files created locally in {create_time:,.1f}s")
 
-    folder_ul(
-        local_folder=folder,
-        bucket=bucket,
-        destination=runner,
-        sub_folder=""
-    )
+        # Step 2 (final): upload the completed folder
+        logger.info(f"Starting upload to s3://{bucket}/{runner}/")
+        upload_start = time.perf_counter()
 
-    upload_time = time.perf_counter() - upload_start
-    logger.info(f"Upload finished in {upload_time:,.1f}s")
+        folder_ul(
+            local_folder=folder,
+            bucket=bucket,
+            destination=runner,
+            sub_folder=""
+        )
+
+        upload_time = time.perf_counter() - upload_start
+        logger.info(f"Upload finished in {upload_time:,.1f}s")
 
     total_time = time.perf_counter() - run_start
     logger.info(
