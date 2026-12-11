@@ -906,6 +906,55 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
             )
             missing_df = True
 
+        
+        # multi-sample file collection
+        def lookup_multi_sample_consent(node_df, node_file_id, catcherr_logger):
+            """
+            Traces all sample IDs associated with a file through the participant
+            and consent sheets to retrieve the final consent_group_suffix values.
+            
+            Expects string that is ; delimited as array of samples.
+            
+            If the sample ID is missing or no consent groups can be found, 
+            then see if list/array of PDX/cell line samples with deep_search,
+            and collect any consent groups found for those samples.
+            else returns an empty list.
+            """
+            try:
+                sample_ids = node_df.loc[node_file_id, "sample.sample_id"]
+                if pd.isna(sample_ids):
+                    return []
+                if isinstance(sample_ids, str):
+                    sample_ids = sample_ids.split(";")
+                else:
+                    sample_ids = list(sample_ids)
+
+                consent_suffixes = set()
+                for sample_id in sample_ids:
+                    if pd.isna(sample_id) or sample_id not in sample_df.index:
+                        continue
+                    participant_id = sample_df.loc[
+                        sample_id, "participant.participant_id"
+                    ]
+                    if pd.isna(participant_id):
+                        participant_id = deep_search(sample_id)
+                    if pd.isna(participant_id) or participant_id not in participant_df.index:
+                        continue
+                    consent_group_id = participant_df.loc[
+                        participant_id, "consent_group.consent_group_id"
+                    ]
+                    if pd.isna(consent_group_id) or consent_group_id not in consent_group_df.index:
+                        continue
+                    consent_suffixes.add(
+                        consent_group_df.loc[consent_group_id, "consent_group_suffix"]
+                    )
+                return sorted(set(consent_suffixes))
+            except Exception as e:
+                catcherr_logger.error(
+                    f"Error looking up consent for file {node_file_id}: {e}"
+                )
+                return []
+        
         # LOOK UP FUNCTION
         def lookup_consent(node_df, node_file_id, catcherr_logger):
             """
@@ -926,7 +975,13 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
 
                         # in case of pdx/cell line detour (file ID --> sample ID --> pdx ID --> sample ID --> participant ID)
                         if pd.isna(participant_id):
-                            participant_id = deep_search(sample_id)
+                            # if ';' in sample_id, look up consent for all samples
+                            if isinstance(sample_id, str) and ";" in sample_id:
+                                return lookup_multi_sample_consent(
+                                    node_df, node_file_id, catcherr_logger
+                                )
+                            else:
+                                participant_id = deep_search(sample_id)
 
                 # in case of radiology files (file ID --> participant ID)
                 elif "participant.participant_id" in node_df.columns and pd.notna(
