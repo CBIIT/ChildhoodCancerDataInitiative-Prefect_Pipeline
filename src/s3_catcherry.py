@@ -1010,29 +1010,21 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
                     ):
                         search_key = sample_df.loc[sample_id, "pdx.pdx_id"]
                         search_node_df = pdx_df
-                        search_node_col = "pdx_id"
+
+                        # look for participant
+                        participant_id = search_node_df.loc[search_key, "participant.participant_id"]
 
                     elif "cell_line.cell_line_id" in sample_df.columns and pd.notna(
                         sample_df.loc[sample_id, "cell_line.cell_line_id"]
                     ):
                         search_key = sample_df.loc[sample_id, "cell_line.cell_line_id"]
                         search_node_df = cell_line_df
-                        search_node_col = "cell_line_id"
+                        # look for participant
+                        participant_id = search_node_df.loc[search_key, "participant.participant_id"]
 
                     # abort if neither pdx nor cell line is found
                     else:
                         return None
-
-                    # trace celline or pdx to the next sample id
-                    new_sample_id = search_node_df.loc[search_key, "sample.sample_id"]
-
-                    # repeat loop with new sample id
-                    sample_id = new_sample_id
-
-                    # or stop loop if participant id is found
-                    participant_id = sample_df.loc[
-                        sample_id, "participant.participant_id"
-                    ]
 
             except Exception as e:
                 print(
