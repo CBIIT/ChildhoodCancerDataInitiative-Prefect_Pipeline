@@ -116,6 +116,9 @@ def cog_igm_dcc_mapping_transform(rule_source: str, rules_file: str, input_file:
         treatment_chemotherapy_df = node_outputs["treatment_chemotherapy"]
         print(treatment_chemotherapy_df.columns)
         treatment_chemotherapy_df = treatment_chemotherapy_df[~(treatment_chemotherapy_df["chemotherapy_type"].isna()) | (treatment_chemotherapy_df["chemotherapy_type"] != "")]
+
+        # remove rows where agent is pd.NA or null or None
+        treatment_chemotherapy_df = treatment_chemotherapy_df[treatment_chemotherapy_df["chemotherapy_agent"].notna()]
         
         # for rows that have the same treatment_chemotherapy_id, combine chemotherapy_agent values into single row and deduope all other rows
         cols_order = treatment_chemotherapy_df.columns.tolist()
