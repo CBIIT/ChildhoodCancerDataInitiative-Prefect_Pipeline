@@ -112,7 +112,6 @@ def cog_igm_transform(
         ShellOperation(
             commands=[
                 "ls -l .",
-                #"ls -l ./json2tsv"  # show data directory contents
             ]
         ).run()
     )
@@ -190,6 +189,14 @@ def cog_igm_transform(
         json_dir_path=working_path,
         output_path=output_path,
         logger=logger,
+    )
+
+    # intermediate upload output dir
+    folder_ul(
+        local_folder=f"{output_path}",
+        bucket=bucket,
+        destination=runner + "/",
+        sub_folder="",
     )
     
     # COG and IGM mapping to DCC model
