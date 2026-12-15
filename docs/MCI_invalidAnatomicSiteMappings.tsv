@@ -185,8 +185,8 @@ Release 50	Other	Unknown
 Azenta WGS set #3	Ovary-left	ovary	Left
 Azenta WGS Set #5	Ovary-left	ovary	Left
 Azenta WGS set #1 	Ovary-right	ovary	Right
-Release 50	Overlapping lesion of bones, joints and articular cartilage of limbs	limb bone;limb joint
-Release 50	bones, joints and articular cartilage of other and unspecified sites	limb bone;limb joint
+Release 50	Overlapping lesion of bones, joints and articular cartilage of limbs	limb bone;limb joint	
+Release 50	bones, joints and articular cartilage of other and unspecified sites	limb bone;limb joint	
 Release 47 liftover	Overlapping lesion of brain	brain	
 Release 47 liftover	Overlapping lesion of brain and central nervous system	brain;central nervous system	
 Release 47 liftover	Overlapping lesion of connective, subcutaneous and other soft tissues	connective tissue	
