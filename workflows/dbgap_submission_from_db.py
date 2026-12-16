@@ -178,10 +178,10 @@ def dbgap_submission_from_db(
     [consent_map_file, participant_consent_map_file, participant_sample_map_file] = written_files
     
     consent_df = pd.read_csv(consent_map_file)
-    required_cols = {"consent_group_id", "consent_group_name", "consent_group_suffix"}
+    required_cols = ["consent_group_id", "consent_group_name", "consent_group_suffix"]
         
     consent_df = consent_df[required_cols]
-    if required_cols.issubset(consent_df.columns):
+    if all(col in consent_df.columns for col in required_cols):
         consent_map = dict(zip(
             consent_df['consent_group_id'], 
             consent_df['consent_group_suffix'].str.replace('c', '', regex=False)
