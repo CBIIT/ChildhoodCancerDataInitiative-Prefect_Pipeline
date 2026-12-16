@@ -983,11 +983,11 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
                         # in case of pdx/cell line detour (file ID --> sample ID --> pdx ID --> sample ID --> participant ID)
                         if pd.isna(participant_id):
                             participant_id = deep_search(sample_id)
-                        else: #check multiarray samples 
-                            if isinstance(sample_id, str) and ";" in sample_id:
-                                return lookup_multi_sample_consent(
-                                    node_df, node_file_id, catcherr_logger
-                                )
+                    else: #check multiarray samples 
+                        if isinstance(sample_id, str) and ";" in sample_id:
+                            return lookup_multi_sample_consent(
+                                node_df, node_file_id, catcherr_logger
+                            )
 
                 # in case of radiology files (file ID --> participant ID)
                 elif "participant.participant_id" in node_df.columns and pd.notna(
