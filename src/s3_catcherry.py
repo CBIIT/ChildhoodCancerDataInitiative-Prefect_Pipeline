@@ -948,7 +948,14 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
                     consent_suffixes.add(
                         consent_group_df.loc[consent_group_id, "consent_group_suffix"]
                     )
-                return sorted(set(consent_suffixes))
+                consent_suffixes = sorted(set(consent_suffixes))
+
+                if len(consent_suffixes) > 1:
+                    return consent_suffixes
+                elif len(consent_suffixes) == 1:
+                    return consent_suffixes[0]
+                
+                return []
             except Exception as e:
                 catcherr_logger.error(
                     f"Error looking up consent for file {node_file_id}: {e}"
