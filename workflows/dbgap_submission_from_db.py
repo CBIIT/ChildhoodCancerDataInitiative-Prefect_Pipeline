@@ -1,6 +1,4 @@
-from turtle import st
-
-from prefect import flow, get_run_logger
+from prefect import flow
 import os
 import sys
 import pandas as pd
