@@ -136,6 +136,23 @@ RETURN DISTINCT node.guid AS id
 MATCH (n:{node})
 RETURN DISTINCT n.{property} as uniqueValues
 """
+    all_consent_participants_mapping_study_cypher_query: str = """
+MATCH (study:study {{study_id: "{study_id}"}})<-[]-(c:consent_group)<-[]-(p:participant)
+RETURN DISTINCT c.consent_group_id as consent_group_id, p.participant_id as participant_id, p.sex_at_birth as sex_at_birth
+ORDER BY consent_group_id, participant_id
+"""
+    all_participants_samples_mapping_study_cypher_query: str = """
+MATCH (study:study {{study_id: "{study_id}"}})<-[*0..3]-(participant:participant)<-[*0..4]-(sample:sample)
+RETURN DISTINCT participant.participant_id AS participant_id,
+                sample.sample_id AS sample_id, sample.sample_tumor_status as sample_tumor_status
+ORDER BY participant_id, sample_id
+"""
+    consent_group_map_study_cypher_query: str = """
+MATCH (study:study {{study_id: "{study_id}"}})<-[]-(c:consent_group)
+RETURN DISTINCT c.consent_group_id as consent_group_id, c.consent_group_name as consent_group_name, c.consent_group_suffix AS consent_group_suffix
+ORDER BY consent_group_id
+"""
+    
 
 
 # dataclass for stats query pipeline
