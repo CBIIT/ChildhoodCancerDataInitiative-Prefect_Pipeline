@@ -1,3 +1,5 @@
+from venv import logger
+
 from prefect import flow
 import os
 import sys
@@ -55,6 +57,7 @@ def pull_dcc_dbgap_submission_from_db(
         written.append(out_path)
     return out_dir, written
 
+@flow(log_prints=True)
 def prepare_sc(
     participant_consent_file: str, 
     consent_map: dict, logger
@@ -88,6 +91,7 @@ def prepare_sc(
     return subject_consent
 
 
+@flow(log_prints=True)
 def prepare_ssm(participant_sample_file: str, logger) -> pd.DataFrame:
     """Prepare subject sample mapping df"""
     participant_sample_sheet = pd.read_csv(participant_sample_file)
@@ -106,6 +110,7 @@ def prepare_ssm(participant_sample_file: str, logger) -> pd.DataFrame:
     )
     return subject_sample_mapping
 
+@flow(log_prints=True)
 def prepare_sa(
     participant_sample_file, logger
 ) -> DataFrame:
@@ -156,6 +161,7 @@ def dbgap_submission_from_db(
         account=database_account_id,
     )
 
+    print("Pulling data from database")
     # pull data from DCC for dbgap submission
     with GraphDatabase.driver(uri, auth=(username, password)) as driver:
         with driver.session() as session:
@@ -215,6 +221,7 @@ def dbgap_submission_from_db(
         pass
 
     # subject_consent df
+    print("Preparing subject consent dataframe")
     subject_consent = prepare_sc(
         participant_consent_file=participant_consent_map_file,
         consent_map=consent_map,
@@ -222,12 +229,15 @@ def dbgap_submission_from_db(
     )
 
     # subject_sample df
+    print("Preparing subject sample dataframe")
     subject_sample = prepare_ssm(participant_sample_file=participant_sample_map_file, logger=logger)
 
     # check if each participant only appears in one row
+    print("Checking if each participant only appears in one row")
     check_participant_unique(sub_df=subject_consent, logger=logger)
 
     # sample_tumor df
+    print("Preparing sample tumor dataframe")
     sample_tumor = prepare_sa(
         participant_sample_file=participant_sample_map_file, logger=logger
     )
@@ -249,13 +259,13 @@ def dbgap_submission_from_db(
         logger=logger,
     )
 
+    print("Creating metadata dictionary")
     meta_dict = create_meta_json(study_id)
 
     # create output directory
     output_dir_path = os.path.join(
         os.getcwd(), study_id + "_dbGaP_submission_" + get_date()
     )
-    output_folder_name = study_id + "_dbGaP_submission_" + get_date()
     Path(output_dir_path).mkdir(parents=True, exist_ok=True)
     logger.info(f"Created an output folder if not exist at {output_dir_path}")
 
@@ -271,6 +281,8 @@ def dbgap_submission_from_db(
         )
 
     # write dd files
+    print("Writing dbGaP DD files")
+    logger.info("Writing 3 DD files")
     subject_consent_dd_df.to_excel(
         os.path.join(output_dir_path, "SC_DD.xlsx"), header=False, index=False
     )
@@ -280,8 +292,9 @@ def dbgap_submission_from_db(
     sample_tumor_dd_df.to_excel(
         os.path.join(output_dir_path, "SA_DD.xlsx"), header=False, index=False
     )
-    logger.info("Writing 3 DD files")
 
+    print("Writing dbGaP submission files: SC_DS, SSM_DS, SA_DS")
+    logger.info("Writing SC_DS, SSM_DS, SA_DS files")
     # write txt files
     subject_consent.to_csv(
         os.path.join(output_dir_path, "SC_DS_" + study_id + "_dbGaP_submission.txt"),
@@ -298,16 +311,16 @@ def dbgap_submission_from_db(
         sep="\t",
         index=False,
     )
-    logger.info("Writing SC_DS, SSM_DS, SA_DS files")
-
+    
     # write meta json to file
+    print("Writing metadata.json")
+    logger.info("Writing metadata.json")
     with open(os.path.join(output_dir_path, "metadata.json"), "w") as fp:
         json.dump(meta_dict, fp)
-    logger.info("Writing metadata.json")
-
-    logger.info("Script finished!")
-
+    
     # upload dbgap submission to the s3 bucket
+    print("Uploading dbGaP submission and log file to S3 bucket")
+    logger.info("Uploading dbGaP submission and log file to S3 bucket")
     folder_ul(
         local_folder=output_dir_path,
         bucket=bucket,
@@ -322,6 +335,6 @@ def dbgap_submission_from_db(
         newfile=logger_filename
     )
 
-
-
+    logger.info("Workflow finished!")
+    print("Workflow finished!")
     return None
