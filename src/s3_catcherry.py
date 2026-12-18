@@ -148,7 +148,7 @@ def CatchERRy(file_path: str, template_path: str, manifest_version: str):  # rem
     ##############
     
     # ── fetch models ──────────────────────────────────────────────────────────
-    
+    manifest_version = "2.2.0"
 
     model_file_yaml = pull_model_data_files(
         model="ccdi-dcc-model",
