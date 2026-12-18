@@ -52,7 +52,7 @@ def pull_model_data_files(model, version, file_type, output_file):
     log_prints=True,
     flow_run_name="CCDI_CatchERRy_" + f"{get_time()}",
 )
-def CatchERRy(file_path: str, template_path: str, manifest_version: str):  # removed profile
+def CatchERRy(file_path: str, template_path: str):  # removed profile
     catcherr_logger = get_run_logger()
     ##############
     #
