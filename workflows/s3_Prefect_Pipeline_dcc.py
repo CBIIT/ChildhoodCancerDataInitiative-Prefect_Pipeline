@@ -594,7 +594,7 @@ def runner_dcc_w_SRA(
     # run CatchERR
     runner_logger.info("Running CatchERRy flow")
     try:
-        (catcherr_out_file, catcherr_out_log) = CatchERRy(input_file, input_template, template_version)
+        (catcherr_out_file, catcherr_out_log) = CatchERRy(input_file, input_template, manifest_version="2.2.0")
     except:
         catcherr_out_file = None
         catcherr_out_log = (
