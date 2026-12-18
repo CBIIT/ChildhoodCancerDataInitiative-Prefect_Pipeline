@@ -52,7 +52,7 @@ def pull_model_data_files(model, version, file_type, output_file):
     log_prints=True,
     flow_run_name="CCDI_CatchERRy_" + f"{get_time()}",
 )
-def CatchERRy(file_path: str, template_path: str, template_tag: str):  # removed profile
+def CatchERRy(file_path: str, template_path: str, manifest_version: str):  # removed profile
     catcherr_logger = get_run_logger()
     ##############
     #
@@ -152,26 +152,26 @@ def CatchERRy(file_path: str, template_path: str, template_tag: str):  # removed
 
     model_file_yaml = pull_model_data_files(
         model="ccdi-dcc-model",
-        version=template_tag,
+        version=manifest_version,
         file_type="model",
         output_file="old_model.yaml",
     )
 
     props_file_yaml = pull_model_data_files(
             model="ccdi-dcc-model",
-            version=template_tag,
+            version=manifest_version,
             file_type="props",
             output_file="old_props.yaml",
         )
     
-    catcherr_logger.info(f"ccdi-dcc-model at {template_tag} found.")
+    catcherr_logger.info(f"ccdi-dcc-model at {manifest_version} found.")
 
 
     # ── Create MDF objects via MEVAL (mdf) parsing ─────────────────────────────────
     model_parsed = ModelParser(
         model_file=model_file_yaml,
         props_file=props_file_yaml,
-        handle=template_tag,
+        handle=manifest_version,
     )
 
     ##############
