@@ -147,7 +147,7 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
     #
     ##############
     # ── Pull model data files from the readme_df ──────────────────────────────
-    manifest_version = readme_df.loc[2,"C"]
+    manifest_version = readme_df.loc[2,2]
     # drop the v on the v2.2.0 format
     manifest_version = manifest_version.lstrip("v")
 
