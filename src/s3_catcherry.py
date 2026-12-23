@@ -170,7 +170,7 @@ def CatchERRy(file_path: str, template_path: str, manifest_version: str):  # rem
     model_parsed = ModelParser(
         model_file=model_file_yaml,
         props_file=props_file_yaml,
-        handle=manifest_version,
+        handle="ccdi_dcc",
     )
 
     ##############
