@@ -54,7 +54,6 @@ def pull_model_data_files(model, version, file_type, output_file):
 )
 def CatchERRy(file_path: str, template_path: str):  # removed profile
     catcherr_logger = get_run_logger()
-    manifest_version= "2.2.0"
     ##############
     #
     # File name rework
@@ -134,7 +133,7 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
         model_dfs[sheet_name] = read_xlsx(xlsx_model, sheet_name)
 
     # pull out the non-metadata table and then remove them from the dictionary
-    # readme_df=model_dfs["README and INSTRUCTIONS"]
+    readme_df=model_dfs["README and INSTRUCTIONS"]
     dict_df = model_dfs["Dictionary"]
     # tavs_df = model_dfs["Terms and Value Sets"]
 
@@ -147,7 +146,13 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
     # Fetch model data files and read in instance
     #
     ##############
-    
+    # ── Pull model data files from the readme_df ──────────────────────────────
+    manifest_version = readme_df.loc[readme_df[0,2], 1]
+    # drop the v on the v2.2.0 format
+    manifest_version = manifest_version.lstrip("v")
+
+    catcherr_logger.info(f"Manifest version: {manifest_version}")
+
     # ── fetch models ──────────────────────────────────────────────────────────
 
     model_file_yaml = pull_model_data_files(
