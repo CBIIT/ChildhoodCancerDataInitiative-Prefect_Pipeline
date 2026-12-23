@@ -17,6 +17,7 @@ non-MCI 2.1 liftover	"Acute myeloid leukemia, 11q23 abnormalities"	"Acute myeloi
 non-MCI 2.1 liftover	"Acute myeloid leukemia, minimal differentiation"	Acute myeloid leukemia with minimal differentiation
 non-MCI 2.1 liftover	"Acute myeloid leukemia"	Acute myeloid leukemia (AML)
 non-MCI 2.1 liftover	"Acute myeloid leukemia, NOS"	Acute myeloid leukemia (AML)
+non-MCI 2.2 liftover	"Acute myeloid leukemia, 11q23 abities"	"Acute myeloid leukemia, 11q23 abnormalities"
 non-MCI 2.1 liftover	"Acute myeloid leukemia, t(8;21)(q22;q22)"	"Acute myeloid leukemia, t(8;21)(q22;q22)"
 non-MCI 2.1 liftover	"Acute myelomonocytic leukemia, NOS"	Acute myelomonocytic leukemia
 non-MCI 2.1 liftover	"Acute promyelocytic leukemia, t(15;17)(q22;q11-12)"	"Acute promyelocytic leukemia, t(15;17)(q22;q11-12)"

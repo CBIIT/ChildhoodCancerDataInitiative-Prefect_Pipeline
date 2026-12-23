@@ -215,6 +215,9 @@ def single_node_liftover(
 ) -> None:
     """Creates a tsv file of lift to node type with the lifted values based off mapping file provided
 
+    Multiple source properties mapped to one target are joined with ";" in mapping
+    order, skipping missing values. Fully missing results remain missing.
+
     Args:
         mapping_df (DataFrame): mapping file dataframe only relavant oto lift_to_node
         full_mapping_file (str): full(complete) mapping file path
@@ -286,13 +289,13 @@ def single_node_liftover(
                 lift_to_n_df[row_property_to] = lift_from_df[row_property_from]
             else:
                 lift_to_n_df[row_property_to] = (
-                    lift_to_n_df[row_property_to]
+                    lift_to_n_df[row_property_to].fillna("")
                     + ";"
-                    + lift_from_df[row_property_from].astype(str)
+                    + lift_from_df[row_property_from].fillna("")
                 )
                 # strip off any ";"
-                lift_to_n_df[row_property_to] = lift_to_n_df[row_property_to].str.strip(
-                    ";"
+                lift_to_n_df[row_property_to] = (
+                    lift_to_n_df[row_property_to].str.strip(";").replace("", pd.NA)
                 )
                 logger.warning(
                     f"Property {row_property_to} in template node {lift_to_node} contains concatenated values from multiple properties from the same node in manifest"
