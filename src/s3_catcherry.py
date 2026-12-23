@@ -161,7 +161,7 @@ def CatchERRy(file_path: str, template_path: str, manifest_version: str):  # rem
             version=manifest_version,
             file_type="props",
             output_file="old_props.yaml",
-        )
+    )
     
     catcherr_logger.info(f"ccdi-dcc-model at {manifest_version} found.")
 
@@ -170,7 +170,7 @@ def CatchERRy(file_path: str, template_path: str, manifest_version: str):  # rem
     model_parsed = ModelParser(
         model_file=model_file_yaml,
         props_file=props_file_yaml,
-        handle="ccdi_dcc",
+        handle="ccdi-dcc",
     )
 
     ##############

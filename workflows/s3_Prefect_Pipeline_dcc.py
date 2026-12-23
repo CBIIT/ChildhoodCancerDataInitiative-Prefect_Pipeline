@@ -595,7 +595,7 @@ def runner_dcc_w_SRA(
     runner_logger.info("Running CatchERRy flow")
     try:
         (catcherr_out_file, catcherr_out_log) = CatchERRy(
-            input_file, input_template, manifest_version=manifest_version
+            input_file, input_template, manifest_version="2.2.0"
         )
     except Exception:
         runner_logger.exception("CatchERRy failed")  # logs the full traceback
