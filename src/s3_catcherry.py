@@ -1,5 +1,6 @@
-from prefect import flow, get_run_logger
+from prefect import flow, get_run_logger, task
 import os
+import requests
 import warnings
 import pandas as pd
 import numpy as np
@@ -12,7 +13,39 @@ import openpyxl
 from openpyxl.utils.dataframe import dataframe_to_rows
 import uuid
 from shutil import copy
+from bento_mdf import MDFReader
+from meval.parser import ModelParser
 
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+@task(name="Pull model data files", log_prints=True)
+def pull_model_data_files(model, version, file_type, output_file):
+    if file_type == "model":
+        url = f"https://raw.githubusercontent.com/CBIIT/{model}/{version}/model-desc/{model}.yml"
+    elif file_type == "props":
+        url = f"https://raw.githubusercontent.com/CBIIT/{model}/{version}/model-desc/{model}-{file_type}.yml"
+    else:
+        raise ValueError(f"Unknown file_type: {file_type}")
+
+    logger = get_run_logger()
+    logger.info(f"Fetching {file_type} file from: {url}")
+
+    response = requests.get(url)
+    if not response.ok:
+        logger.error(
+            f"Failed to fetch {file_type} file for {model}@{version}. "
+            f"URL: {url} | Status: {response.status_code} | Body: {response.text[:500]}"
+        )
+    response.raise_for_status()
+
+    with open(output_file, "w") as f:
+        f.write(response.text)
+
+    return output_file
+
+
+# ── main flow ─────────────────────────────────────────────────────────────────
 
 @flow(
     name="CCDI_CatchERRy",
@@ -100,13 +133,51 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
         model_dfs[sheet_name] = read_xlsx(xlsx_model, sheet_name)
 
     # pull out the non-metadata table and then remove them from the dictionary
-    # readme_df=model_dfs["README and INSTRUCTIONS"]
+    readme_df=model_dfs["README and INSTRUCTIONS"]
     dict_df = model_dfs["Dictionary"]
-    tavs_df = model_dfs["Terms and Value Sets"]
+    # tavs_df = model_dfs["Terms and Value Sets"]
 
     # create a list of all properties and a list of required properties
     # all_properties=set(dict_df['Property'])
     # required_properties=set(dict_df[dict_df["Required"].notna()]["Property"])
+
+    ##############
+    #
+    # Fetch model data files and read in instance
+    #
+    ##############
+    # ── Pull model data files from the readme_df ──────────────────────────────
+    manifest_version = readme_df.columns[2]
+    # drop the v on the v2.2.0 format
+    manifest_version = manifest_version.lstrip("v")
+
+    catcherr_logger.info(f"Manifest version: {manifest_version}")
+
+    # ── fetch models ──────────────────────────────────────────────────────────
+
+    model_file_yaml = pull_model_data_files(
+        model="ccdi-dcc-model",
+        version=manifest_version,
+        file_type="model",
+        output_file="old_model.yaml",
+    )
+
+    props_file_yaml = pull_model_data_files(
+            model="ccdi-dcc-model",
+            version=manifest_version,
+            file_type="props",
+            output_file="old_props.yaml",
+    )
+    
+    catcherr_logger.info(f"ccdi-dcc-model at {manifest_version} found.")
+
+
+    # ── Create MDF objects via MEVAL (mdf) parsing ─────────────────────────────────
+    model_parsed = ModelParser(
+        model_file=model_file_yaml,
+        props_file=props_file_yaml,
+        handle="ccdi-dcc",
+    )
 
     ##############
     #
@@ -115,7 +186,7 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
     ##############
 
     # Read in Terms and Value sets page to obtain the required value set names.
-    tavs_df = tavs_df.dropna(how="all").dropna(how="all", axis=1)
+    # tavs_df = tavs_df.dropna(how="all").dropna(how="all", axis=1)
 
     ##############
     #
@@ -611,180 +682,115 @@ def CatchERRy(file_path: str, template_path: str):  # removed profile
         #
         ##############
 
+        # Helper Function -------------------------------------
+        def check_enum_column(series, valid_terms, is_array, property_name, outf):
+            """
+            Validate one column against the model's permissible values.
+            - exact match: kept
+            - case-insensitive match: corrected to the model's casing
+            - anything else: reported as an error, left unchanged
+            List-type properties (';'-delimited) are checked per element,
+            de-duplicated and sorted alphabetically (case-insensitive).
+            """
+            exact = set(valid_terms)
+            lower_map = {}
+            for term in valid_terms:
+                lower_map.setdefault(term.lower(), term)
+
+            invalid_seen = set()
+            fixed_seen = {}
+
+            def fix_term(term):
+                if term in exact:
+                    return term
+                if term not in invalid_seen:
+                    invalid_seen.add(term)
+                    print(
+                        f"\tERROR: {property_name} property contains a value that is not recognized: {term}",
+                        file=outf,
+                    )
+                match = lower_map.get(term.lower())
+                if match is not None:
+                    fixed_seen[term] = match
+                    return match
+                return term
+
+            def fix_cell(value):
+                if pd.isna(value):
+                    return value
+                if is_array:
+                    parts = [fix_term(p) for p in value.split(";")]
+                    return ";".join(sorted(set(parts), key=lambda s: s.casefold()))
+                return fix_term(value)
+
+            new_series = series.map(fix_cell)
+
+            for old, new in fixed_seen.items():
+                print(
+                    f"\t\tThe value in {property_name} was changed: {old} ---> {new}",
+                    file=outf,
+                )
+            if not invalid_seen:
+                print(f"\tPASS: {property_name}, property contains all valid values.", file=outf)
+
+            return new_series
+
+        # Start of Terms and Value Sets checking
+
         catcherr_logger.info("Checking Terms and Value Sets")
         print(
-            "The following columns have controlled vocabulary on the 'Terms and Value Sets' page of the template file. If the values present do not match, they will noted and in some cases the values will be replaced:\n----------",
+            "The following columns have controlled vocabulary defined in the model. If the values present do not match, they will be noted and in some cases the values will be replaced:\n----------",
             file=outf,
         )
 
-        # For newer versions of the submission template, obtain the arrays from the Dictionary tab
-        if any(dict_df["Type"].str.contains("array")):
-            enum_arrays = dict_df[dict_df["Type"].str.contains("array")][
-                "Property"
-            ].tolist()
-        else:
-            enum_arrays = [
-                "therapeutic_agents",
-                "treatment_type",
-                "study_data_types",
-                "morphology",
-                "primary_site",
-                "race",
-                "diagnosis_category",
-            ]
+        model_nodes = set(model_parsed.get_node_list())
 
         # for each tab
         for node in dict_nodes:
             catcherr_logger.info(f"TaVS, Checking node: {node}")
             print(f"\n{node}\n----------", file=outf)
             df = meta_dfs[node]
-            properties = df.columns
+
+            if node not in model_nodes:
+                print(
+                    f"\tWARNING: node '{node}' was not found in the model; value checks skipped.",
+                    file=outf,
+                )
+                continue
+
+            # list-type properties for this node, fetched once per node
+            enum_arrays = set(model_parsed.get_node_props_if_list_type(node))
 
             # for each property
-            for property in properties:
+            for property in df.columns:
                 catcherr_logger.info(f"TaVS, Checking property: {property}")
-                tavs_df_prop = tavs_df[tavs_df["Value Set Name"] == property]
-                # if the property is in the TaVs data frame
-                if len(tavs_df_prop) > 0:
-                    # if the property is not completely empty:
-                    if not df[property].isna().all():
-                        # if the property is an enum
-                        if property in enum_arrays:
-                            # reorder the array to be in alphabetical order
-                            for value_pos in range(0, len(df[property])):
-                                value = df[property].iloc[value_pos]
-                                if pd.notna(value):
-                                    if ";" in value:
-                                        value = ";".join(
-                                            sorted(
-                                                set(value.split(";")),
-                                                key=lambda s: s.casefold(),
-                                            )
-                                        )
-                                        df[property][value_pos] = value
 
-                            # obtain a list of value strings
-                            unique_values = df[property].dropna().unique()
+                # permissible values from the model; columns that aren't model
+                # properties (type, participant.participant_id, ...) or that
+                # aren't enums just end up with an empty list and are skipped
+                try:
+                    valid_terms = model_parsed.get_permissible_values(node, property)
+                except Exception:
+                    valid_terms = None
+                valid_terms = [
+                    str(v) for v in (valid_terms or []) if v is not None and str(v).strip() != ""
+                ]
+                if not valid_terms:
+                    continue
 
-                            # pull out a complete list of all values in sub-arrays
-                            cmplt_unique_values = []
-                            for unique_value in unique_values:
-                                if ";" in unique_value:
-                                    unique_value_list = list(
-                                        set(unique_value.split(";"))
-                                    )
-                                    cmplt_unique_values.extend(unique_value_list)
-                                else:
-                                    cmplt_unique_values.append(unique_value)
-                            unique_values = cmplt_unique_values
+                # skip properties that are completely empty in the data frame
+                if df[property].isna().all():
+                    continue
 
-                            # make sure list is unique
-                            unique_values = list(set(unique_values))
+                df[property] = check_enum_column(
+                    series=df[property],
+                    valid_terms=valid_terms,
+                    is_array=property in enum_arrays,
+                    property_name=property,
+                    outf=outf,
+                )
 
-                            if set(unique_values).issubset(set(tavs_df_prop["Term"])):
-                                # if yes, then
-                                print(
-                                    f"\tPASS: {property}, property contains all valid values.",
-                                    file=outf,
-                                )
-                            else:
-                                # if no, then
-                                # for each unique value
-                                for unique_value in unique_values:
-                                    if (
-                                        unique_value
-                                        not in tavs_df_prop["Term"].dropna().values
-                                    ):
-                                        print(
-                                            f"\tERROR: {property} property contains a value that is not recognized: {unique_value}",
-                                            file=outf,
-                                        )
-                                        # fix if lower cases match
-                                        if (
-                                            tavs_df_prop["Term"]
-                                            .dropna()
-                                            .str.lower()
-                                            .values
-                                            == unique_value.lower()
-                                        ).any():
-                                            new_value = tavs_df_prop[
-                                                (
-                                                    tavs_df_prop["Term"]
-                                                    .dropna()
-                                                    .str.lower()
-                                                    .values
-                                                    == unique_value.lower()
-                                                )
-                                            ]["Term"].values[0]
-                                            df[property] = df[property].apply(
-                                                lambda x: (
-                                                    re.sub(
-                                                        rf"\b{unique_value}\b",
-                                                        new_value,
-                                                        x,
-                                                    )
-                                                    if (
-                                                        np.all(pd.notnull(df[property]))
-                                                    )
-                                                    else x
-                                                )
-                                            )
-
-                                            print(
-                                                f"\t\tThe value in {property} was changed: {unique_value} ---> {new_value}",
-                                                file=outf,
-                                            )
-
-                        # if the property is not an enum
-                        else:
-                            unique_values = df[property].dropna().unique()
-                            # as long as there are unique values
-                            if len(unique_values) > 0:
-                                # are all the values found in the TaVs terms
-                                if set(unique_values).issubset(
-                                    set(tavs_df_prop["Term"])
-                                ):
-                                    # if yes, then
-                                    print(
-                                        f"\tPASS: {property}, property contains all valid values.",
-                                        file=outf,
-                                    )
-                                else:
-                                    # if no, then
-                                    # for each unique value, check it against the TaVs data frame
-                                    for unique_value in unique_values:
-                                        if (
-                                            unique_value
-                                            not in tavs_df_prop["Term"].dropna().values
-                                        ):
-                                            print(
-                                                f"\tERROR: {property} property contains a value that is not recognized: {unique_value}",
-                                                file=outf,
-                                            )
-                                            # fix if lower cases match
-                                            if (
-                                                tavs_df_prop["Term"]
-                                                .dropna()
-                                                .str.lower()
-                                                .values
-                                                == unique_value.lower()
-                                            ).any():
-                                                new_value = tavs_df_prop[
-                                                    (
-                                                        tavs_df_prop["Term"]
-                                                        .dropna()
-                                                        .str.lower()
-                                                        .values
-                                                        == unique_value.lower()
-                                                    )
-                                                ]["Term"].values[0]
-                                                df[property] = df[property].replace(
-                                                    unique_value, new_value
-                                                )
-                                                print(
-                                                    f"\t\tThe value in {property} was changed: {unique_value} ---> {new_value}",
-                                                    file=outf,
-                                                )
+            meta_dfs[node] = df
 
         ##############
         #
